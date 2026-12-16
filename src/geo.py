@@ -1,4 +1,4 @@
-"""Part C1: match each crop district to a district polygon.
+"""Part C1–C3: match crop districts to polygons, compute land areas, and check crop areas against them.
 
 Usage (from the project root, after build_models.py):
     python src/geo.py
@@ -288,10 +288,115 @@ def match_all() -> None:
         print(f"{method:<15} {len(keys):>4} districts {rows:>8,} rows ({rows / total_rows:.1%})")
     print(f"Saved geo.district_match ({len(matches)} districts) and {UNMATCHED_PATH}")
 
+# --- Part C3: land area and crop-area plausibility --------------------------
+
+# Equal-area projection made for South Asia: every square metre counts the same,
+# which degrees (the files' own units) do not.
+EQUAL_AREA_CRS = "ESRI:102028"
+SQ_M_PER_HA = 10_000
+
+# Crop area / land area above this is implausible. Above 1 can be real, because
+# the same field is often cropped in two seasons (India's cropping intensity is
+# about 1.4).
+PLAUSIBLE_RATIO = 2.0
+
+# Published district areas in km2, to check the computed areas against.
+SPOT_CHECKS = {"Pune": 15_643, "Nashik": 15_530, "Thiruvananthapuram": 2_192, "Kachchh": 45_674}
+
+PLAUSIBILITY_SQL = """
+    CREATE OR REPLACE TABLE geo.area_plausibility AS
+    WITH yearly AS (
+        SELECT f.state_name, f.district_name, f.crop_year,
+               sum(f.area_ha) FILTER (WHERE NOT s.is_whole_year) AS seasonal_crop_ha,
+               sum(f.area_ha) FILTER (WHERE s.is_whole_year)     AS whole_year_crop_ha,
+               max(f.area_ha)                                    AS largest_row_ha
+        FROM fact_crop_season AS f
+        JOIN dim_season AS s ON s.season = f.season
+        JOIN dim_crop   AS c ON c.crop = f.crop
+        WHERE NOT c.is_aggregate          -- subtotals would count the same land twice
+        GROUP BY ALL
+    )
+    SELECT y.*, a.land_ha,
+           y.seasonal_crop_ha / a.land_ha  AS seasonal_ratio,
+           y.largest_row_ha / a.land_ha    AS largest_row_ratio
+    FROM yearly AS y
+    JOIN geo.district_match AS m USING (state_name, district_name)
+    JOIN geo.district_area  AS a ON a.shape_id = m.shape_id
+"""
+
+
+def land_areas():
+    """Area of every district polygon in hectares, in an equal-area projection."""
+    districts = gpd.read_file(ADM2_PATH)[["shapeID", "shapeName", "geometry"]]
+    districts = districts[~districts["shapeName"].isin(NOT_A_DISTRICT)].to_crs(EQUAL_AREA_CRS)
+    districts["land_ha"] = districts.area / SQ_M_PER_HA
+    return districts[["shapeID", "shapeName", "land_ha"]].rename(
+        columns={"shapeID": "shape_id", "shapeName": "polygon_name"}
+    )
+
+
+def check_areas() -> None:
+    areas = land_areas()
+    with connect() as conn:
+        conn.begin()
+        try:
+            conn.execute("CREATE SCHEMA IF NOT EXISTS geo")
+            conn.execute(
+                """
+                CREATE OR REPLACE TABLE geo.district_area (
+                    shape_id      VARCHAR PRIMARY KEY,
+                    polygon_name  VARCHAR NOT NULL,
+                    land_ha       DOUBLE NOT NULL CHECK (land_ha > 0)
+                )
+                """
+            )
+            conn.register("computed_areas", areas)
+            conn.execute("INSERT INTO geo.district_area SELECT * FROM computed_areas")
+            conn.unregister("computed_areas")
+            conn.execute(PLAUSIBILITY_SQL)
+        except BaseException:
+            conn.rollback()
+            raise
+        conn.commit()
+
+        total_mha = conn.execute("SELECT sum(land_ha) / 1e6 FROM geo.district_area").fetchall()[0][0]
+        summary = conn.execute(
+            f"""
+            SELECT count(*), median(seasonal_ratio),
+                   count(*) FILTER (WHERE seasonal_ratio > 1),
+                   count(*) FILTER (WHERE seasonal_ratio > {PLAUSIBLE_RATIO}),
+                   count(*) FILTER (WHERE largest_row_ratio > 1)
+            FROM geo.area_plausibility
+            """
+        ).fetchall()[0]
+        worst = conn.execute(
+            """
+            SELECT state_name, district_name, crop_year, land_ha, seasonal_crop_ha, seasonal_ratio
+            FROM geo.area_plausibility
+            ORDER BY seasonal_ratio DESC
+            LIMIT 5
+            """
+        ).fetchall()
+
+    print(f"Land area: {len(areas)} polygons, {total_mha:,.1f} million ha in total")
+    print("Spot checks (computed vs published, km2):")
+    for name, published in SPOT_CHECKS.items():
+        computed = areas.loc[areas["polygon_name"] == name, "land_ha"].sum() / 100
+        print(f"  {name:<20} {computed:>9,.0f} {published:>9,} ({computed / published - 1:+.1%})")
+    years, median, above_1, above_limit, row_above = summary
+    print(f"Plausibility: {years:,} district-years, median crop area / land area {median:.2f}")
+    print(f"  ratio > 1: {above_1:,} (can be real: two seasons on the same land)")
+    print(f"  ratio > {PLAUSIBLE_RATIO:g}: {above_limit:,} (implausible)")
+    print(f"  one row larger than the whole district: {row_above:,} (impossible as reported)")
+    print("Highest ratios:")
+    for state, district, year, land, crop, ratio in worst:
+        print(f"  {district}, {state}, {year}: {crop:,.0f} ha cropped on {land:,.0f} ha of land ({ratio:.1f}x)")
 
 def main() -> int:
     try:
         match_all()
+        check_areas()
+
     except (GeoError, OSError, duckdb.Error) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
