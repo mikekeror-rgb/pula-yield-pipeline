@@ -53,7 +53,7 @@ Claude wrote most of the code from my prompts, part by part. My role was to set 
 |---|---|
 | **Tool and use** | Claude drafted most of the README sections from my repository and results, and wrote the `Dockerfile` |
 | **Kept, changed, rejected** | Edited the time-spent figures to my real times |
-| **How I checked it** | Read every section against the code and the database; the Dockerfile is not yet tested, because Docker is not installed on my machine (stated in the README) |
+| **How I checked it** | Read every section against the code and the database; Docker is not installed on my machine, so the Dockerfile is tested in GitHub Actions, which builds the image and runs the pipeline and all 34 tests inside it on every push. Claude also wrote the CI workflow and the fix when Docker Hub rate-limited the first run |
 
 ## What I would check more carefully next time
 Save files before running them: two scripts were run while still empty, and one ran an old version before my changes were saved. Keep each script's usage line in sync with how it is actually run.

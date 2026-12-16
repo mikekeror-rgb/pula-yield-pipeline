@@ -4,7 +4,8 @@ A small pipeline that turns India's district crop statistics into a trustworthy 
 yield series (production ÷ area) per district, crop and season, for pricing an area-yield
 index insurance product.
 
-**Status:** Parts A, B and C are complete (34 tests passing). Part D (`DESIGN.md`) and `AI_USAGE.md` are next.
+**Status:** All parts are complete: A, B and C (34 tests passing), Part D (`DESIGN.md`) and `AI_USAGE.md`.
+The Docker build, the full pipeline and the tests run on every push in GitHub Actions (`.github/workflows/ci.yml`).
 
 ---
 
@@ -53,7 +54,11 @@ docker run --rm -v "$PWD/data:/app/data" -v "$PWD/reports:/app/reports" \
 
 The `Dockerfile` runs the same one command (`python src/pipeline.py`) on Python 3.14 with the pinned
 requirements, as a non-root user. The volumes keep the downloads, database and outputs on the host.
-*Not yet tested: Docker is not installed on the machine this was built on.*
+**Tested in CI:** Docker is not installed on the machine this was built on, so GitHub Actions
+(`.github/workflows/ci.yml`) builds the image on every push, then runs the whole pipeline and all 34 tests
+inside the container, from a fresh checkout. CI pulls the same official `python:3.14-slim` image from the AWS
+mirror (`--build-arg BASE_IMAGE=public.ecr.aws/docker/library/python:3.14-slim`), because Docker Hub
+rate-limits GitHub's shared runners; a normal `docker build` uses Docker Hub as usual.
 
 ---
 
@@ -119,6 +124,7 @@ The files are treated as an untrusted partner delivery:
 | `reports/dq_report.md` | Part B: the data quality report (generated) |
 | `pytest.ini` | Tells pytest where the code (`src/`) and tests (`tests/`) are |
 | `Dockerfile`, `.dockerignore` | Runs the pipeline in a container (optional extra from the brief) |
+| `.github/workflows/ci.yml` | CI: builds the Docker image and runs the pipeline and tests in it on every push |
 | `DESIGN.md` | Part D: production design |
 | `data/raw/` | Raw files, exactly as downloaded (not committed) |
 | `data/pula.duckdb` | The DuckDB database file (not committed; rebuilt by the pipeline) |
@@ -584,8 +590,9 @@ Found while exploring the raw CSV, before building Part A:
 | Part C3: land areas and plausibility check | ✅ done |
 | Part C4: rice yield layer and map | ✅ done |
 | Part C tests (`tests/test_part_c.py`, 11 passing; 34 in total) | ✅ done |
-| Part D: `DESIGN.md` | ⏳ next |
-| `AI_USAGE.md` | ⏳ next |
+| Part D: `DESIGN.md` | ✅ done |
+| `AI_USAGE.md` | ✅ done |
+| Dockerfile, tested in CI (GitHub Actions) | ✅ done |
 
 ### Time spent
 | Part | Time |
@@ -600,13 +607,14 @@ Found while exploring the raw CSV, before building Part A:
 | Part B: data quality (checks, pricing table, report, tests) | about 55 mins (17:48–18:42) |
 | Part C1–C3: matching, aliases, land areas, plausibility (plus the subtotal fix in Part B) | about 1 h 50 mins (18:45–20:34) |
 | Part C4 and Part C tests: rice layer, map, tests | about 25 mins (20:36–21:00) |
+| Part D: `DESIGN.md` | about 55 mins (22:32–23:25) |
+| `AI_USAGE.md`, Docker tested in CI | about 25 mins (23:25–23:50) |
 
-Times for A2–A5 are estimated from the commit history and file timestamps (the gap between finishing one
+Times for A2–A5, and the end of Part D, are estimated from the commit history and file timestamps (the gap between finishing one
 step and the next), so they include writing the README for each step. The brief suggests about 75 minutes for Part A; the extra
 time went into checking the data: confirming the mirror against the Kaggle original, separating blank cells
 from failed conversions, and testing the crop units against typical yields.
 
 ## What I would do next
-- Part D: `DESIGN.md` (production design), and `AI_USAGE.md`.
 - Use district boundaries from the same period as the data (1997–2015), so that a district's area matches the area its data describes (see the Part C limitation).
 - Pin the GeoJSON SHA-256 values in `fetch_data.py` so a changed boundary file is detected automatically.
