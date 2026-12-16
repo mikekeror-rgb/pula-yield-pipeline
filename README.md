@@ -43,6 +43,18 @@ python src/geo.py          # match districts to polygons, compute land areas, ch
 - `load_raw.py` replaces the raw table on every run, so rerunning gives the same 246,091 rows, never duplicates.
 - `build_models.py` rebuilds every model and reruns every check on every run, so it is also safe to rerun.
 
+### Or with Docker
+
+```bash
+docker build -t pula-yield-pipeline .
+docker run --rm -v "$PWD/data:/app/data" -v "$PWD/reports:/app/reports" \
+    -v "$PWD/outputs:/app/outputs" pula-yield-pipeline
+```
+
+The `Dockerfile` runs the same one command (`python src/pipeline.py`) on Python 3.14 with the pinned
+requirements, as a non-root user. The volumes keep the downloads, database and outputs on the host.
+*Not yet tested: Docker is not installed on the machine this was built on.*
+
 ---
 
 ## Data sources
@@ -106,6 +118,8 @@ The files are treated as an untrusted partner delivery:
 | `reports/rice_yield_map.png` | Part C4: map of that layer |
 | `reports/dq_report.md` | Part B: the data quality report (generated) |
 | `pytest.ini` | Tells pytest where the code (`src/`) and tests (`tests/`) are |
+| `Dockerfile`, `.dockerignore` | Runs the pipeline in a container (optional extra from the brief) |
+| `DESIGN.md` | Part D: production design |
 | `data/raw/` | Raw files, exactly as downloaded (not committed) |
 | `data/pula.duckdb` | The DuckDB database file (not committed; rebuilt by the pipeline) |
 | `requirements.txt` | Pinned Python dependencies |

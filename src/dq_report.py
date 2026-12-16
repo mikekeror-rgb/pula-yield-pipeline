@@ -16,7 +16,7 @@ import duckdb
 from db import connect
 
 REPORT = Path("reports/dq_report.md")
-EXAMPLE_COLUMNS = 8  # keep example tables narrow enough to read
+EXAMPLE_COLUMNS = 9  # enough to include yield, the last column of the outlier checks
 
 # Written by hand: the judgement the brief asks for. Update it if the numbers change.
 TOP_ISSUES = """\

@@ -1,0 +1,23 @@
+# On every push: build the Docker image, then run the whole pipeline and the tests
+# inside it, on a clean machine, exactly as a reviewer would from a fresh checkout.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t pula-yield-pipeline .
+
+      - name: Run the pipeline, then the tests, in the container
+        run: |
+          docker run --rm pula-yield-pipeline \
+            sh -c "python src/pipeline.py && python -m pytest -q"
