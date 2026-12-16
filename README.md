@@ -4,7 +4,7 @@ A small pipeline that turns India's district crop statistics into a trustworthy 
 yield series (production ÷ area) per district, crop and season, for pricing an area-yield
 index insurance product.
 
-**Status:** work in progress. Setup, the data fetch and Part A step A1 (raw layer) are done; A2 (clean layer) is next.
+**Status:** work in progress. Setup, the data fetch, A1 (raw layer) and A2 (clean layer) are done; A3 (lookup and fact tables) is next.
 
 ---
 
@@ -27,10 +27,12 @@ From the project root:
 ```bash
 python src/fetch_data.py   # download and verify the raw files into data/raw/
 python src/load_raw.py     # load the CSV unchanged into data/pula.duckdb (table raw.crop_production)
+python src/build_models.py # build the clean layer and models from sql/*.sql
 ```
 
 - `fetch_data.py` skips files that are already present and still pass verification, so it is safe to rerun.
 - `load_raw.py` replaces the raw table on every run, so rerunning gives the same 246,091 rows, never duplicates.
+- `build_models.py` rebuilds every model from the raw table on every run, so it is also safe to rerun.
 
 *(The full pipeline will run with one command once Parts A–C are added.)*
 
@@ -77,6 +79,8 @@ The files are treated as an untrusted partner delivery:
 | `src/fetch_data.py` | Downloads and verifies the raw files |
 | `src/db.py` | The database location (`data/pula.duckdb`) and a `connect()` helper, shared by every step |
 | `src/load_raw.py` | Part A1: loads the CSV unchanged into `raw.crop_production` |
+| `src/build_models.py` | Runs every `sql/*.sql` file in name order, in one transaction |
+| `sql/01_clean.sql` | Part A2: builds the clean layer, `clean.crop_production` |
 | `data/raw/` | Raw files, exactly as downloaded (not committed) |
 | `data/pula.duckdb` | The DuckDB database file (not committed; rebuilt by the pipeline) |
 | `requirements.txt` | Pinned Python dependencies |
@@ -129,6 +133,40 @@ and it enforces primary keys (needed in A3). That fits the brief's "runs on a la
 
 **Verified:** 246,091 rows; `_row_id` runs from 1 to 246,091 with no gaps or repeats; `Season` keeps its padding (`'Kharif     '`, 11 characters); blank production cells are `''`; the stored `_sha256` matches the expected checksum.
 
+### A2: clean layer (`sql/01_clean.sql`, run by `src/build_models.py`) ✅
+**Table `clean.crop_production`:** one row for every raw row, with tidy text and proper types. Every rule
+is written in SQL, so nothing is edited by hand.
+
+**No rows are dropped or reinterpreted here.** The clean layer fixes *format* only. Deciding which rows to
+fix, flag or exclude is a data quality decision, made with a stated reason in Part B. `_row_id` links
+each clean row back to its raw row.
+
+| Column | Type | Rule | Example |
+|---|---|---|---|
+| `_row_id` | BIGINT | carried over from raw | `1` |
+| `state_name` | VARCHAR | trim the ends; collapse repeated inner spaces | `'Telangana '` → `'Telangana'` |
+| `district_name` | VARCHAR | trim; collapse inner spaces; upper case, for consistent joining in Part C | `'NICOBARS'` |
+| `season` | VARCHAR | trim | `'Kharif     '` → `'Kharif'` |
+| `crop` | VARCHAR | trim; collapse inner spaces | `'Coconut '` → `'Coconut'`; `'Other  Rabi pulses'` → `'Other Rabi pulses'` |
+| `crop_year` | INTEGER | blank → NULL, then `TRY_CAST` | `'2000'` → `2000` |
+| `area_ha` | DOUBLE | blank → NULL, then `TRY_CAST`; unit is hectares (per data.gov.in) | `'1254.00'` → `1254.0` |
+| `production` | DOUBLE | blank → NULL, then `TRY_CAST`; unit depends on the crop (see Assumptions) | `''` → `NULL` |
+
+**Key decisions:**
+- **Missing production becomes NULL, never 0.** A blank cell means "not reported", and a 0 means "nothing was harvested". For insurance pricing these are very different, so the two must not be mixed.
+- **`TRY_CAST` instead of `CAST`:** a value that can't be converted becomes NULL instead of crashing the whole run. Part B counts those NULLs, so nothing is lost silently.
+- **One transaction for all models:** `build_models.py` runs every `sql/*.sql` file in name order (`01_…` before `02_…`) inside one transaction. If any file fails, none of the changes are kept. Adding the next model is just a new SQL file.
+- **Idempotent:** the table is rebuilt from the raw table with `CREATE OR REPLACE TABLE` on every run.
+
+**Verified:**
+- **246,091 rows**, the same as the raw layer: nothing dropped.
+- **6 seasons**, with no padding: Kharif 95,951; Rabi 66,987; Whole Year 57,305; Summer 14,841; Winter 6,058; Autumn 4,949.
+- **3,730 rows with missing production** (NULL), and **all of them come from blank cells** in the raw file. A NULL in the clean layer could mean "blank" or "failed to convert", so I compared each clean row with its raw row (joined on `_row_id`): **0 values failed conversion** in Production, Area or Crop_Year. No area or year values are missing.
+- **No NaN, infinity or negative values** in `area_ha` or `production`. This needed its own check, because `TRY_CAST` turns the text `'nan'` into NaN and `'inf'` into infinity rather than NULL, so a NULL count alone would miss them.
+- **Zero production is written as `.00`** in all 3,523 zero rows (some numbers have no leading zero, e.g. Area `.05`; they convert correctly). With two decimal places, `.00` can mean a true zero or a small amount rounded down, which is one more reason to flag zero production rather than trust it (Part B).
+- **0 values** still padded or double-spaced.
+- Cleaning **did not merge any names:** 33 states and 124 crops both before and after, so no categories were hidden by spacing differences. 652 state–district pairs; years 1997–2015.
+
 ## Initial profiling: issues the pipeline must handle
 
 Found while exploring the raw CSV, before building Part A:
@@ -152,7 +190,8 @@ Found while exploring the raw CSV, before building Part A:
 | Repository, virtual environment, pinned requirements | ✅ done |
 | `src/fetch_data.py`: download and verify raw files | ✅ done (committed `dd4e098`) |
 | Part A1: raw layer in DuckDB (`src/load_raw.py`) | ✅ done |
-| Part A2–A5: clean layer, lookups, fact table, idempotency tests | ⏳ next |
+| Part A2: clean layer (`sql/01_clean.sql`, `src/build_models.py`) | ✅ done |
+| Part A3–A5: lookups, fact table, yield, idempotency tests | ⏳ next |
 | Part B: data quality | not started |
 | Part C: geospatial | not started |
 | Part D: production design | not started |
@@ -161,8 +200,8 @@ Found while exploring the raw CSV, before building Part A:
 | Part | Time |
 |---|---|
 | Setup and data fetch | 40 mins |
+| PartA1: raw layer | 32 mins|
 
 ## What I would do next
-- Part A2: build the clean layer (correct types, trimmed text, consistent names, NULL for missing production).
 - Part A3–A5: lookup tables, a fact table with an enforced primary key and a yield column, and tests proving the pipeline is idempotent.
 - Pin the GeoJSON SHA-256 values in `fetch_data.py` so a changed boundary file is detected automatically.
