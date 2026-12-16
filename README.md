@@ -4,7 +4,7 @@ A small pipeline that turns India's district crop statistics into a trustworthy 
 yield series (production ÷ area) per district, crop and season, for pricing an area-yield
 index insurance product.
 
-**Status:** work in progress. Parts A and B are complete; Part C steps C1–C3 are done and C4 (rice yield layer and map) is next.
+**Status:** Parts A, B and C are complete (34 tests passing). Part D (`DESIGN.md`) and `AI_USAGE.md` are next.
 
 ---
 
@@ -101,6 +101,9 @@ The files are treated as an untrusted partner delivery:
 | `tests/conftest.py` | Builds the whole pipeline once into a temporary database for the tests |
 | `tests/test_part_a.py` | Part A5: tests for the raw and clean layers, lookups, keys, yield and idempotency |
 | `tests/test_part_b.py` | Part B: tests that the checks catch planted problems, block failures stop the build, and the pricing table excludes the right rows |
+| `tests/test_part_c.py` | Part C: tests for name matching, land areas, the plausibility check and the rice layer |
+| `outputs/district_rice_yield_2010_2014.gpkg` | Part C4: district layer with the average 2010–2014 rice yield |
+| `reports/rice_yield_map.png` | Part C4: map of that layer |
 | `reports/dq_report.md` | Part B: the data quality report (generated) |
 | `pytest.ini` | Tells pytest where the code (`src/`) and tests (`tests/`) are |
 | `data/raw/` | Raw files, exactly as downloaded (not committed) |
@@ -395,9 +398,9 @@ On this delivery every block check passes, so these tests **plant problems** in 
 | `test_flags_trace_to_raw_rows` | every flagged row points at a real line in the raw file |
 | `test_report_is_written` | the report is written and names every check (written to a temporary file, not the real report) |
 
-**Result: 23 passed** in total (16 for Part A, 7 for Part B).
+**Result:** 7 passed (34 in total across Parts A–C; see the Part C tests).
 
-## Part C: geospatial (C1–C3 ✅, C4 next)
+## Part C: geospatial ✅
 
 All of Part C is in `src/geo.py` (`python src/geo.py`, also run by `src/pipeline.py`).
 
@@ -482,6 +485,58 @@ Total for the 734 district polygons: **318.8 million ha** (India's official area
 - **Mahe, Puducherry, 2000: 15.8×.** A tiny enclave of about 900 ha reporting 14,242 ha of crops (8,795 ha of rice alone), which is a **data error**.
 - **The check also found a flaw in Part B:** before the subtotal rows were excluded, Nadia (West Bengal) showed 8,580,100 ha of "Oilseeds total" in 1997, in a district of about 382,000 ha. This led to the `aggregate_crop_row` check (see Part B).
 
+### C4: rice yield layer and map
+**Outputs:**
+- [`outputs/district_rice_yield_2010_2014.gpkg`](outputs/district_rice_yield_2010_2014.gpkg): GeoPackage, layer `district_rice_yield_2010_2014`, EPSG:4326
+- [`reports/rice_yield_map.png`](reports/rice_yield_map.png): the map
+
+![Average rice yield by district, 2010–2014](reports/rice_yield_map.png)
+
+**The layer:** all 734 district polygons, each with:
+
+| Column | Meaning |
+|---|---|
+| `shape_id`, `polygon_name` | the polygon (from the boundary file) |
+| `state_name`, `district_name` | the matched crop-data district (empty if none) |
+| `rice_yield_t_ha` | **average rice yield, 2010–2014, in t/ha** |
+| `rice_area_ha`, `rice_production_t` | the totals it is computed from |
+| `years_with_data` | how many of the 5 years have data |
+| `rows_used` | how many crop rows went into the average |
+
+**Decisions:**
+- **Area-weighted average:** total production ÷ total area across the five years and all rice seasons. This is the yield of the district's whole rice area, which is what an area-yield product insures. A plain mean of yearly yields would let a small, unusual season count as much as the main one.
+- **Read from the pricing table** (`mart.yield_series`), so Part B's exclusions apply: missing or zero production, extreme yields and subtotal rows never reach the average.
+- **`years_with_data` is kept** so a short history is visible: Chandigarh's 5.15 t/ha, the highest value, comes from a single year. 67 districts have fewer than 3 of the 5 years.
+- **Every polygon stays in the layer**, so the map shows where data is missing instead of hiding it.
+- **Map:** drawn in an India projection (EPSG:7755) so the country is not stretched as it would be in plain degrees; colour scale from the 2nd to the 98th percentile so a few extreme districts do not wash out the rest; **grey = no data or excluded**; state outlines for orientation. The GeoPackage stays in EPSG:4326, the standard for exchanging files.
+
+**Results:** **570 of 734 polygons have a yield.** Median **2.14 t/ha**, range 0.12–5.15 t/ha. The pattern matches known geography: the highest yields are in Punjab, Haryana, Tamil Nadu and coastal Andhra Pradesh, the lowest in central India (e.g. Solapur 0.27 t/ha and Osmanabad 0.32 t/ha in dry Maharashtra).
+
+**Why some areas are grey:**
+- **Jharkhand:** the delivery has **no rice rows at all for 2008–2014**, a gap in the data rather than in the pipeline.
+- **Telangana:** the data has only its 10 older districts; the 2021 boundaries split them into many new ones, most of which have no data (and four older districts are the unmatched splits from C2).
+- **87 of the 734 polygons have no matching crop district**, mostly districts created after 2015.
+- Regions that grow little or no rice (e.g. western Rajasthan, Kachchh, Ladakh).
+
+### Tests (`tests/test_part_c.py`)
+`geo.py` writes real report and output files, so the test fixture redirects them to a temporary folder: a test run never overwrites the deliverables. `geo` is imported inside a fixture, after the test database is set up, because `db.py` fixes the database path when it is first imported.
+
+| Test | What it proves |
+|---|---|
+| `test_normalise_ignores_ampersands_case_and_accents` | `Andaman & Nicobar` = `ANDAMAN AND NICOBAR`, and `Bihār` = `BIHAR` |
+| `test_area_is_in_hectares` | a 1 km × 1 km square in the equal-area projection is 100 ha |
+| `test_match_rate` | 647 districts matched, 5 unmatched |
+| `test_no_polygon_is_matched_twice` | no polygon is attached to two crop districts |
+| `test_unconfirmed_aliases_are_not_applied` | alias rows not marked `confirmed = yes` (the split districts) are ignored |
+| `test_two_districts_claiming_one_polygon_stops_the_run` | a bad alias that reuses a polygon stops the run instead of merging two districts |
+| `test_unmatched_report_explains_each_district` | every unmatched district has a reason and a proposed fix |
+| `test_land_areas_are_positive_and_plausible` | 734 polygons, all with a positive area, about 318.8 million ha in total |
+| `test_plausibility_leaves_out_subtotal_crops` | Nadia 1997 is no longer 22 times its land area once subtotal rows are left out |
+| `test_rice_layer` | 734 polygons, 570 with a yield, all yields between 0 and 15 t/ha, 1–5 years each, and the map is written |
+| `test_rice_layer_uses_only_kept_rows` | the layer is built from exactly the pricing-table rows, so nothing excluded in Part B gets in |
+
+**Result: 34 passed** in total (16 for Part A, 7 for Part B, 11 for Part C).
+
 ## Initial profiling: issues the pipeline must handle
 
 Found while exploring the raw CSV, before building Part A:
@@ -513,8 +568,10 @@ Found while exploring the raw CSV, before building Part A:
 | Part B: data quality (17 checks, report, pricing table, 7 tests) | ✅ done |
 | Part C1–C2: district matching, unmatched report (`src/geo.py`) | ✅ done |
 | Part C3: land areas and plausibility check | ✅ done |
-| Part C4: rice yield layer and map | ⏳ next |
-| Part D: production design | not started |
+| Part C4: rice yield layer and map | ✅ done |
+| Part C tests (`tests/test_part_c.py`, 11 passing; 34 in total) | ✅ done |
+| Part D: `DESIGN.md` | ⏳ next |
+| `AI_USAGE.md` | ⏳ next |
 
 ### Time spent
 | Part | Time |
@@ -528,6 +585,7 @@ Found while exploring the raw CSV, before building Part A:
 | **Part A total (A1–A5)** | **about 1 h 50 mins** |
 | Part B: data quality (checks, pricing table, report, tests) | about 55 mins (17:48–18:42) |
 | Part C1–C3: matching, aliases, land areas, plausibility (plus the subtotal fix in Part B) | about 1 h 50 mins (18:45–20:34) |
+| Part C4 and Part C tests: rice layer, map, tests | about 25 mins (20:36–21:00) |
 
 Times for A2–A5 are estimated from the commit history and file timestamps (the gap between finishing one
 step and the next), so they include writing the README for each step. The brief suggests about 75 minutes for Part A; the extra
@@ -535,6 +593,6 @@ time went into checking the data: confirming the mirror against the Kaggle origi
 from failed conversions, and testing the crop units against typical yields.
 
 ## What I would do next
-- Part C4: export the 2010–2014 rice yield layer (GeoPackage) and a map.
+- Part D: `DESIGN.md` (production design), and `AI_USAGE.md`.
 - Use district boundaries from the same period as the data (1997–2015), so that a district's area matches the area its data describes (see the Part C limitation).
 - Pin the GeoJSON SHA-256 values in `fetch_data.py` so a changed boundary file is detected automatically.
