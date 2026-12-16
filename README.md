@@ -4,7 +4,7 @@ A small pipeline that turns India's district crop statistics into a trustworthy 
 yield series (production ÷ area) per district, crop and season, for pricing an area-yield
 index insurance product.
 
-**Status:** work in progress. Setup, the data fetch, A1 (raw layer) and A2 (clean layer) are done; A3 (lookup and fact tables) is next.
+**Status:** work in progress. Setup, the data fetch, A1 (raw layer), A2 (clean layer), A3 (lookup tables), the fact table with yield (A3/A4) and the tests (A5) are done: **Part A is complete.** Part B (data quality) is next.
 
 ---
 
@@ -28,6 +28,7 @@ From the project root:
 python src/fetch_data.py   # download and verify the raw files into data/raw/
 python src/load_raw.py     # load the CSV unchanged into data/pula.duckdb (table raw.crop_production)
 python src/build_models.py # build the clean layer and models from sql/*.sql
+pytest -v                  # run the tests (builds a temporary database; never touches data/pula.duckdb)
 ```
 
 - `fetch_data.py` skips files that are already present and still pass verification, so it is safe to rerun.
@@ -77,10 +78,16 @@ The files are treated as an untrusted partner delivery:
 | Path | What it is |
 |---|---|
 | `src/fetch_data.py` | Downloads and verifies the raw files |
-| `src/db.py` | The database location (`data/pula.duckdb`) and a `connect()` helper, shared by every step |
+| `src/db.py` | The database location (`data/pula.duckdb`, or the `PULA_DB` environment variable if set) and a `connect()` helper, shared by every step |
 | `src/load_raw.py` | Part A1: loads the CSV unchanged into `raw.crop_production` |
 | `src/build_models.py` | Runs every `sql/*.sql` file in name order, in one transaction |
+| `sql/00_reset.sql` | Drops the models child-first so every build starts clean |
 | `sql/01_clean.sql` | Part A2: builds the clean layer, `clean.crop_production` |
+| `sql/02_dims.sql` | Part A3: lookup tables `dim_season`, `dim_crop`, `dim_district` |
+| `sql/03_facts.sql` | Part A3/A4: fact table `fact_crop_season` with enforced keys and yield |
+| `tests/conftest.py` | Builds the whole pipeline once into a temporary database for the tests |
+| `tests/test_part_a.py` | Part A5: tests for the raw and clean layers, lookups, keys, yield and idempotency |
+| `pytest.ini` | Tells pytest where the code (`src/`) and tests (`tests/`) are |
 | `data/raw/` | Raw files, exactly as downloaded (not committed) |
 | `data/pula.duckdb` | The DuckDB database file (not committed; rebuilt by the pipeline) |
 | `requirements.txt` | Pinned Python dependencies |
@@ -167,6 +174,120 @@ each clean row back to its raw row.
 - **0 values** still padded or double-spaced.
 - Cleaning **did not merge any names:** 33 states and 124 crops both before and after, so no categories were hidden by spacing differences. 652 state–district pairs; years 1997–2015.
 
+### A3: lookup tables (`sql/02_dims.sql`) ✅
+Facts about each season, crop and district are stored **once**, in a lookup table, instead of being repeated
+on 246,091 rows. The fact table joins to them. Each table is created **with a primary key first and then
+filled**, so DuckDB rejects a duplicate season, crop or district.
+
+| Table | Rows | Primary key | Holds |
+|---|---|---|---|
+| `dim_season` | 6 | `season` | the valid seasons, their order, and `is_whole_year` |
+| `dim_crop` | 124 | `crop` | each crop's `production_unit` (tonnes, bales, nuts) and `yield_unit` (t/ha, bales/ha, nuts/ha) |
+| `dim_district` | 652 | `(state_name, district_name)` | each district, with a unique `district_key` (`'state_name|district_name'`); Part C adds the matching polygon |
+
+**Key decisions:**
+- **Seasons are a fixed list, not `SELECT DISTINCT` from the data.** The table defines what is valid: Kharif, Rabi, Autumn, Summer, Winter, Whole Year. Built from the data, a bad value would quietly become "valid". All 246,091 clean rows have a season in this list.
+- **`is_whole_year`:** "Whole Year" crops hold the land across every season, so adding their area to the other seasons' can count the same land twice. This matters for the area plausibility check in Part C.
+- **Crops come from the data; their units are a documented decision.** The source file has no unit column, so each crop's unit is written in code and checked against typical yields (see below and Assumptions). Production is never added up across crops with different units.
+- **Districts are keyed by state and district.** Six district names exist in two states (e.g. AURANGABAD in Bihar and Maharashtra; BILASPUR in Chhattisgarh and Himachal Pradesh). Keyed on the name alone, two different places would merge into one.
+
+**Verified:** 6 seasons, 124 crops (117 in tonnes, 6 in bales, 1 in nuts) and 652 districts; no duplicates (enforced by the keys); every clean row's season is in `dim_season`.
+
+#### Checking the unit assumption against the data
+Median and 90th-percentile yields (production ÷ area, rows with area and production above 0):
+
+| Crop | Unit used | Median | 90th pct. | Verdict |
+|---|---|---|---|---|
+| Rice / Wheat / Maize | tonnes | 1.94 / 1.89 / 1.80 | 3.2 / 3.6 / 3.7 | ✅ realistic t/ha |
+| Sugarcane | tonnes | 53.3 | 95.0 | ✅ sugarcane really yields 50–90 t/ha |
+| Cotton(lint) | bales | 1.38 | 3.2 | ✅ lint is about 0.2–0.5 t/ha in India, so 1.38 only fits bales |
+| Jute / Mesta | bales | 9.33 / 5.0 | 15.6 / 9.8 | ✅ 9 t/ha of jute fibre is impossible; 9 bales (about 1.7 t) is realistic |
+| Jute & mesta | bales | 8.02 | 8.7 | ✅ consistent with jute and mesta (20 rows) |
+| Sannhamp | bales | 0.50 | 3.3 | ⚠️ ambiguous: 0.5 is realistic in tonnes, low in bales |
+| Kapas | bales | 0.91 | 1.1 | ⚠️ ambiguous, only 12 rows: plausible in tonnes |
+| Coconut | nuts | 43.1 | 11,291.6 | ❌ **mixed units** (see below) |
+
+**Coconut is reported in different units in different states:**
+
+| States | Median yield per hectare | Looks like |
+|---|---|---|
+| Puducherry, Telangana, Andhra Pradesh | about 10,300–11,300 | nuts |
+| Kerala, Assam, Goa, Andaman and Nicobar Islands | about 3,700–6,300 | nuts |
+| Karnataka, Tamil Nadu, West Bengal | about 5–14 | a different unit (possibly tonnes or thousands of nuts) |
+
+Even within a state the range jumps (West Bengal: 2 to 38,800). There is no unit column to tell these apart,
+so no single unit is correct for coconut. **Decision: coconut is flagged and excluded from the yield series**
+(Part B) until the partner confirms each state's unit. Guessing would produce yields wrong by a factor of up to about 1,000.
+
+### A3 + A4: fact table with yield (`sql/03_facts.sql`) ✅
+**Table `fact_crop_season`:** one row per **district, year, season and crop**, holding area, production and
+yield. This is the table the pricing team reads.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `state_name`, `district_name` | VARCHAR | the district (keyed with its state) |
+| `crop_year` | INTEGER | the crop year |
+| `season` | VARCHAR | one of the 6 seasons in `dim_season` |
+| `crop` | VARCHAR | one of the 124 crops in `dim_crop` |
+| `area_ha` | DOUBLE | area in hectares |
+| `production` | DOUBLE | production, in the crop's unit (`dim_crop.production_unit`) |
+| `yield` | DOUBLE | **production ÷ area_ha** |
+| `yield_unit` | VARCHAR | **`t/ha`**, `bales/ha` or `nuts/ha`, from `dim_crop` |
+| `source_row_id` | BIGINT | links back to `raw.crop_production._row_id` |
+
+**Primary key:** `(state_name, district_name, crop_year, season, crop)`, the grain the brief asks for.
+
+**Foreign keys:** `season` → `dim_season`; `crop` → `dim_crop`; `(state_name, district_name)` → `dim_district`.
+
+**Key decisions:**
+- **The keys are enforced by the database, not just documented.** DuckDB rejects a duplicate row and any row whose season, crop or district is not in the lookup tables.
+- **Yield is only calculated when it can be:** `yield = production / area_ha` when area is above 0 and production is present. There is never a division by zero, and **missing production gives a missing yield, not 0**.
+- **Every yield carries its unit.** 233,921 rows are in t/ha, 10,185 in bales/ha and 1,985 in nuts/ha, so units are never mixed.
+- **Every number can be traced** to its exact line in the raw file through `source_row_id`.
+- **Nothing is filtered out here.** Coconut, zero production and outlier yields are kept: the fact table records what the partner delivered, with correct types and units. Part B adds the flags that decide which rows go into the pricing series, each with a stated reason.
+- **Rebuild order (`sql/00_reset.sql`):** the fact table references the lookups, and DuckDB will not drop a table that another table references. So each build first drops the tables child-first (fact, then lookups), then rebuilds them in order: clean → lookups → fact. Without this, the second run would fail when it tried to replace a lookup table (I confirmed this behaviour in a small test).
+
+**Verified:**
+- **246,091 rows**: every clean row fits the key, so there are no duplicate district–year–season–crop combinations.
+- **3,730 rows have no yield** (missing production) and **3,523 have a yield of 0** (production `.00`).
+- **The primary key is enforced:** inserting a copy of an existing row is rejected:
+  `Constraint Error: Duplicate key "state_name: Madhya Pradesh, district_name: SIDH…"`.
+- **The foreign keys are enforced** (tested on a copy of the database): rows with an unknown season (`'Monsoon'`), crop (`'Unicorn grass'`) or district (`'NOWHERE'`) are all rejected with a `ConstraintException`.
+- **Idempotent:** building twice in a row gives the same 246,091 rows and the same checksum of every value in the fact table (`sum(hash(...))` over all columns).
+
+### A5: tests (`tests/`) ✅
+Every claim made above about Part A is checked automatically. Run from the project root:
+
+```bash
+pytest -v
+```
+
+**How the tests run safely:** `tests/conftest.py` builds the whole pipeline once (load raw, then build all
+models) into a **temporary database**, never `data/pula.duckdb`. `src/db.py` reads the database location from
+the `PULA_DB` environment variable when it is set (and uses `data/pula.duckdb` otherwise). The test setup sets
+it to a temporary file before importing the pipeline, then **checks that the loader really points at the test
+database and stops if it doesn't**, so a test run can never overwrite real data.
+
+| Test | What it proves |
+|---|---|
+| `test_raw_row_count` | the raw layer has all 246,091 rows |
+| `test_raw_is_unchanged` | the raw layer keeps the original padding (e.g. `'Kharif     '`), so it really is unchanged |
+| `test_clean_has_no_padding` (×4: state, district, season, crop) | no clean text value has stray spaces at the ends or doubled inside |
+| `test_blank_production_becomes_null` | blank production cells become NULL, and no non-blank value failed to convert |
+| `test_no_nan_or_infinity` | no NaN or infinity values in area or production |
+| `test_lookup_counts` (×3) | 6 seasons, 124 crops and 652 districts |
+| `test_primary_key_is_enforced` | inserting a duplicate row into the fact table is rejected with a primary key error |
+| `test_foreign_key_is_enforced` | a row with an unknown season (`'Monsoon'`) is rejected with a foreign key error |
+| `test_yield_rules` | yield is NULL when production is missing, and equals production ÷ area otherwise |
+| `test_yield_units` | yields carry the right unit (e.g. rice in t/ha, jute in bales/ha) |
+| `test_build_is_idempotent` | building twice gives the same row count and the same checksum (`sum(hash(...))`) of every fact table row |
+
+**Result:** 16 passed.
+
+**Test design notes:**
+- The key tests check the **kind** of error, not just that something failed: the duplicate test expects a "primary key" error and the season test a "foreign key" error. The season test also uses a new year (9999), so the row is new to the primary key and only the foreign key can reject it.
+- The pipeline is built **once per test session** (`scope="session"`), so the tests take seconds, not minutes.
+
 ## Initial profiling: issues the pipeline must handle
 
 Found while exploring the raw CSV, before building Part A:
@@ -179,7 +300,8 @@ Found while exploring the raw CSV, before building Part A:
 - **Boundary mismatch:** 652 state–district pairs in the crop data against 736 districts in the 2021 boundaries, because districts were split and renamed after 2015.
 
 ## Assumptions (so far)
-- **Production units:** coconut is assumed to be reported in number of nuts, and cotton, kapas, jute, mesta and sannhamp in bales; all other crops in tonnes. Yield for these crops will be labelled with its own unit, not mixed into t/ha. *(To be checked against the data during Part A.)*
+- **Production units:** the file has no unit column, so units were inferred and checked against typical yields (see A3). Cereals, sugarcane and the other 117 crops fit **tonnes**. Cotton(lint), jute, mesta and jute & mesta fit **bales**. Sannhamp and kapas are **ambiguous** (their medians fit tonnes better); they are kept as bales, as fibres usually are, and flagged as uncertain. Each yield carries its own unit (t/ha, bales/ha, nuts/ha) and units are never mixed.
+- **Coconut:** reported in inconsistent units across states (median about 10,000 per hectare in Andhra Pradesh and Puducherry, against 5–14 in Karnataka, Tamil Nadu and West Bengal). It is labelled "nuts" in `dim_crop` but flagged and excluded from the yield series until the partner confirms the units.
 
 ---
 
@@ -191,8 +313,10 @@ Found while exploring the raw CSV, before building Part A:
 | `src/fetch_data.py`: download and verify raw files | ✅ done (committed `dd4e098`) |
 | Part A1: raw layer in DuckDB (`src/load_raw.py`) | ✅ done |
 | Part A2: clean layer (`sql/01_clean.sql`, `src/build_models.py`) | ✅ done |
-| Part A3–A5: lookups, fact table, yield, idempotency tests | ⏳ next |
-| Part B: data quality | not started |
+| Part A3: lookup tables (`sql/02_dims.sql`) | ✅ done |
+| Part A3/A4: fact table with enforced keys and yield (`sql/03_facts.sql`) | ✅ done |
+| Part A5: tests (`tests/test_part_a.py`, 16 passing) | ✅ done |
+| Part B: data quality | ⏳ next |
 | Part C: geospatial | not started |
 | Part D: production design | not started |
 
@@ -200,8 +324,18 @@ Found while exploring the raw CSV, before building Part A:
 | Part | Time |
 |---|---|
 | Setup and data fetch | 40 mins |
-| PartA1: raw layer | 32 mins|
+| Part A1: raw layer | 32 mins |
+| Part A2: clean layer | about 25 mins |
+| Part A3: lookup tables | about 25 mins |
+| Part A3/A4: fact table and yield | about 10 mins |
+| Part A5: tests | about 20 mins |
+| **Part A total (A1–A5)** | **about 1 h 50 mins** |
+
+Times for A2–A5 are estimated from the commit history and file timestamps (the gap between finishing one
+step and the next), so they include writing the README for each step. The brief suggests about 75 minutes for Part A; the extra
+time went into checking the data: confirming the mirror against the Kaggle original, separating blank cells
+from failed conversions, and testing the crop units against typical yields.
 
 ## What I would do next
-- Part A3–A5: lookup tables, a fact table with an enforced primary key and a yield column, and tests proving the pipeline is idempotent.
+- Part B: a check that flags coconut's mixed units, and checks for the ambiguous sannhamp and kapas units.
 - Pin the GeoJSON SHA-256 values in `fetch_data.py` so a changed boundary file is detected automatically.
