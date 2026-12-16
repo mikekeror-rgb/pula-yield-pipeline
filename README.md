@@ -4,7 +4,7 @@ A small pipeline that turns India's district crop statistics into a trustworthy 
 yield series (production ÷ area) per district, crop and season, for pricing an area-yield
 index insurance product.
 
-**Status:** work in progress. Setup, the data fetch, A1 (raw layer), A2 (clean layer), A3 (lookup tables), the fact table with yield (A3/A4) and the tests (A5) are done: **Part A is complete.** Part B (data quality) is next.
+**Status:** work in progress. Part A (ingest and model) and Part B (data quality) are complete; Part C (geospatial) is next.
 
 ---
 
@@ -22,20 +22,25 @@ pip install -r requirements.txt
 
 ## Run
 
-From the project root:
+From the project root, **one command runs the whole pipeline**:
+
+```bash
+python src/pipeline.py     # fetch -> load raw -> build models and run the quality checks -> write the report
+pytest -v                  # run the tests (builds a temporary database; never touches data/pula.duckdb)
+```
+
+`src/pipeline.py` runs these steps in order and stops at the first failure (exit code 1). Each can also be run on its own:
 
 ```bash
 python src/fetch_data.py   # download and verify the raw files into data/raw/
 python src/load_raw.py     # load the CSV unchanged into data/pula.duckdb (table raw.crop_production)
-python src/build_models.py # build the clean layer and models from sql/*.sql
-pytest -v                  # run the tests (builds a temporary database; never touches data/pula.duckdb)
+python src/build_models.py # build the models from sql/*.sql and run the 16 data quality checks
+python src/dq_report.py    # write reports/dq_report.md from the latest check results
 ```
 
 - `fetch_data.py` skips files that are already present and still pass verification, so it is safe to rerun.
 - `load_raw.py` replaces the raw table on every run, so rerunning gives the same 246,091 rows, never duplicates.
-- `build_models.py` rebuilds every model from the raw table on every run, so it is also safe to rerun.
-
-*(The full pipeline will run with one command once Parts A–C are added.)*
+- `build_models.py` rebuilds every model and reruns every check on every run, so it is also safe to rerun.
 
 ---
 
@@ -80,13 +85,19 @@ The files are treated as an untrusted partner delivery:
 | `src/fetch_data.py` | Downloads and verifies the raw files |
 | `src/db.py` | The database location (`data/pula.duckdb`, or the `PULA_DB` environment variable if set) and a `connect()` helper, shared by every step |
 | `src/load_raw.py` | Part A1: loads the CSV unchanged into `raw.crop_production` |
-| `src/build_models.py` | Runs every `sql/*.sql` file in name order, in one transaction |
-| `sql/00_reset.sql` | Drops the models child-first so every build starts clean |
+| `src/pipeline.py` | **The one command:** runs fetch, load, build and report in order |
+| `src/build_models.py` | Runs the `sql/*.sql` files in name order and the quality checks between them, all in one transaction |
+| `src/quality.py` | Part B: the 16 data quality checks and the runner that records their results |
+| `src/dq_report.py` | Part B: writes `reports/dq_report.md` from the check results |
+| `sql/00_reset.sql` | Drops the models child-first (pricing table, fact table, lookups) so every build starts clean |
 | `sql/01_clean.sql` | Part A2: builds the clean layer, `clean.crop_production` |
 | `sql/02_dims.sql` | Part A3: lookup tables `dim_season`, `dim_crop`, `dim_district` |
 | `sql/03_facts.sql` | Part A3/A4: fact table `fact_crop_season` with enforced keys and yield |
+| `sql/04_mart.sql` | Part B: the pricing table `mart.yield_series` (fact table minus excluded rows, with flags) |
 | `tests/conftest.py` | Builds the whole pipeline once into a temporary database for the tests |
 | `tests/test_part_a.py` | Part A5: tests for the raw and clean layers, lookups, keys, yield and idempotency |
+| `tests/test_part_b.py` | Part B: tests that the checks catch planted problems, block failures stop the build, and the pricing table excludes the right rows |
+| `reports/dq_report.md` | Part B: the data quality report (generated) |
 | `pytest.ini` | Tells pytest where the code (`src/`) and tests (`tests/`) are |
 | `data/raw/` | Raw files, exactly as downloaded (not committed) |
 | `data/pula.duckdb` | The DuckDB database file (not committed; rebuilt by the pipeline) |
@@ -288,6 +299,93 @@ database and stops if it doesn't**, so a test run can never overwrite real data.
 - The key tests check the **kind** of error, not just that something failed: the duplicate test expects a "primary key" error and the season test a "foreign key" error. The season test also uses a new year (9999), so the row is new to the primary key and only the foreign key can reject it.
 - The pipeline is built **once per test session** (`scope="session"`), so the tests take seconds, not minutes.
 
+## Part B: data quality ✅
+
+**Full report:** [`reports/dq_report.md`](reports/dq_report.md), generated on every run, with every check's
+rule, severity, failing rows, districts affected, action, reason and example rows.
+
+### How the checks work
+- **16 automated checks** (`src/quality.py`). Each is one SQL query that returns the failing rows, plus its category, a plain-English rule, a severity, an action (fix, flag or exclude) and the reason for that action.
+- **They run inside the build**, in the same transaction as the models (`src/build_models.py`):
+
+  ```
+  00_reset, 01_clean, 02_dims  ->  5 block checks  ->  stop if any fail
+  03_facts                     ->  11 warn checks  ->  save results
+  04_mart                      ->  the pricing table
+  ```
+
+- **block:** the delivery can't be trusted as a whole. The build stops with exit code 1 and everything is rolled back, so **nothing is published and the last good pricing table stays in place**. Block checks run on the clean layer, *before* the fact table, because the fact table's keys would reject bad rows without saying how many there are.
+- **warn:** the rows are flagged or excluded and the run continues.
+- **Results are stored:** `dq.check_results` (one row per check: counts, districts affected, up to 5 example rows) and `dq.row_flags` (one row per failing row and check, linked to the raw file by `source_row_id`).
+
+### Results on this delivery
+**Block checks: all 5 passed (0 failing rows).**
+
+| Check | Category | Rule |
+|---|---|---|
+| `key_fields_missing` | completeness | state, district, year, season, crop and area present |
+| `duplicate_key` | uniqueness | one row per district, year, season and crop |
+| `unknown_season` | valid values | season is one of the six in `dim_season` |
+| `failed_number_conversion` | valid values | year, area and production are numbers when not blank |
+| `impossible_number` | valid values | no NaN, infinite or negative area or production |
+
+**Warn checks: 11, with these decisions:**
+
+| Check | Category | Failing rows | Districts | Action | Why |
+|---|---|---|---|---|---|
+| `production_missing` | completeness | 3,730 | 412 | **exclude** | no yield can be computed |
+| `production_zero` | plausibility | 3,523 | 278 | **exclude** | a real total failure, missing data coded as 0, or a small value rounded down (it is written `.00`); ask the partner which |
+| `coconut_mixed_units` | consistency | 1,985 | 157 | **exclude** | states report coconut in different units, so no single unit is right |
+| `partial_year` | completeness | 562 | 34 | **exclude** | 2015 has 562 rows against a median of about 13,800 a year |
+| `yield_outlier_high` | plausibility | 211 | 125 | **exclude** | far above the crop's usual range; most likely a typing or unit error |
+| `area_jump` | consistency between rows | 5,719 | 583 | flag | area changes 10-fold or more year to year; too many to exclude without the partner |
+| `ambiguous_unit` | consistency | 2,407 | 318 | flag | sannhamp and kapas could be in bales or tonnes |
+| `yield_outlier_low` | plausibility | 1,236 | 324 | flag | could be a real crop failure, which is exactly what the insurance covers |
+| `whole_year_overlap` | consistency between rows | 792 | 162 | flag | adding up seasons could count the same land twice |
+| `short_rice_history` | completeness | 128 | 44 | flag | fewer than 5 years of rice: too little history to price |
+| `very_small_area` | plausibility | 26 | 13 | flag | under 1 ha, a small change swings the yield |
+
+**Outliers** are judged per crop (50 t/ha is normal for sugarcane but impossible for rice) and on a log scale
+(yields are skewed, so a few huge values would otherwise stretch the limits): a yield is an outlier when it is more
+than 3 interquartile ranges outside the crop's middle half. **High** outliers are excluded; **low** ones are only
+flagged, because a very low yield may be a real failure. Example of a high outlier: maize in Nashik, Maharashtra,
+1997: 1,494 t against an area of **1 ha**, so 1,494 t/ha against a usual 1.8 t/ha. Several Maharashtra districts show
+the same pattern that year, which points to the area being entered in the wrong unit.
+
+### The pricing table: `mart.yield_series` (`sql/04_mart.sql`)
+The table the pricing team reads: **the fact table minus every row any check excludes**, with a `dq_flags` list on
+each remaining row naming the checks that flagged it. The fact table itself stays complete.
+
+| | Rows |
+|---|---|
+| Fact table `fact_crop_season` | 246,091 |
+| Excluded (a row can fail more than one check) | 9,982 |
+| **Pricing table `mart.yield_series`** | **236,109** |
+| … of which kept but flagged | 9,611 |
+
+About 4% of rows are removed from pricing and another 4% are kept but marked.
+
+### The three issues that would most distort the pricing series
+In short (full text at the end of the report):
+1. **Production missing or zero** (3,730 blank and 3,523 zero rows): treating missing as zero would look like total crop failure and overprice the cover; dropping real failures would underprice it.
+2. **Mixed units and impossible yields** (1,985 coconut rows and 211 extreme yields): one bad value moves a district's average and trend, which sets the insured yield.
+3. **The partial year** (2015: 562 rows): only some districts and crops reported, so it would bend the multi-year trend.
+
+### Tests (`tests/test_part_b.py`)
+On this delivery every block check passes, so these tests **plant problems** in a throwaway copy of the test database to prove the checks catch them.
+
+| Test | What it proves |
+|---|---|
+| `test_block_checks_pass_on_delivery` | every block check finds 0 rows in this delivery |
+| `test_check_catches_planted_nan` | a planted NaN area is caught by `impossible_number` |
+| `test_check_catches_planted_duplicate` | a planted duplicate row is caught by `duplicate_key` |
+| `test_block_failure_stops_the_build` | a failing block check raises `QualityError`, so nothing is published |
+| `test_pricing_table_excludes_rows` | no 2015, coconut or missing-production rows in the pricing table, and pricing rows = fact rows − excluded rows |
+| `test_flags_trace_to_raw_rows` | every flagged row points at a real line in the raw file |
+| `test_report_is_written` | the report is written and names every check (written to a temporary file, not the real report) |
+
+**Result: 23 passed** in total (16 for Part A, 7 for Part B).
+
 ## Initial profiling: issues the pipeline must handle
 
 Found while exploring the raw CSV, before building Part A:
@@ -316,8 +414,8 @@ Found while exploring the raw CSV, before building Part A:
 | Part A3: lookup tables (`sql/02_dims.sql`) | ✅ done |
 | Part A3/A4: fact table with enforced keys and yield (`sql/03_facts.sql`) | ✅ done |
 | Part A5: tests (`tests/test_part_a.py`, 16 passing) | ✅ done |
-| Part B: data quality | ⏳ next |
-| Part C: geospatial | not started |
+| Part B: data quality (16 checks, report, pricing table, 7 tests) | ✅ done |
+| Part C: geospatial | ⏳ next |
 | Part D: production design | not started |
 
 ### Time spent
@@ -330,6 +428,7 @@ Found while exploring the raw CSV, before building Part A:
 | Part A3/A4: fact table and yield | about 10 mins |
 | Part A5: tests | about 20 mins |
 | **Part A total (A1–A5)** | **about 1 h 50 mins** |
+| Part B: data quality (checks, pricing table, report, tests) | about 55 mins (17:48–18:42) |
 
 Times for A2–A5 are estimated from the commit history and file timestamps (the gap between finishing one
 step and the next), so they include writing the README for each step. The brief suggests about 75 minutes for Part A; the extra
@@ -337,5 +436,5 @@ time went into checking the data: confirming the mirror against the Kaggle origi
 from failed conversions, and testing the crop units against typical yields.
 
 ## What I would do next
-- Part B: a check that flags coconut's mixed units, and checks for the ambiguous sannhamp and kapas units.
+- Part C: match districts to boundary polygons, compute land areas, check crop areas against them, export the rice yield layer and map.
 - Pin the GeoJSON SHA-256 values in `fetch_data.py` so a changed boundary file is detected automatically.
