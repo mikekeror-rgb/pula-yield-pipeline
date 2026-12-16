@@ -8,7 +8,10 @@
 # between runs. Without them everything is rebuilt inside the container and lost
 # when it stops.
 
-FROM python:3.14-slim
+# The base image can be swapped at build time. CI pulls the same official image
+# from the AWS mirror, because Docker Hub rate-limits GitHub's shared runners.
+ARG BASE_IMAGE=python:3.14-slim
+FROM ${BASE_IMAGE}
 
 # No .pyc files, and log lines appear straight away.
 ENV PYTHONDONTWRITEBYTECODE=1 \
