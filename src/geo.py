@@ -392,10 +392,96 @@ def check_areas() -> None:
     for state, district, year, land, crop, ratio in worst:
         print(f"  {district}, {state}, {year}: {crop:,.0f} ha cropped on {land:,.0f} ha of land ({ratio:.1f}x)")
 
+# --- Part C4: rice yield layer and map ----------------------------------------
+
+RICE_FIRST_YEAR, RICE_LAST_YEAR = 2010, 2014
+LAYER_PATH = Path("outputs/district_rice_yield_2010_2014.gpkg")
+LAYER_NAME = "district_rice_yield_2010_2014"
+MAP_PATH = Path("reports/rice_yield_map.png")
+
+# Area-weighted: total production / total area over the years and seasons. That
+# is the yield of the district's whole rice area, which is what an area-yield
+# product insures. A plain mean of yearly yields would let a small, odd season
+# count as much as the main one. Read from the pricing table, so Part B's
+# exclusions (missing or zero production, outliers, partial year) apply.
+RICE_SQL = f"""
+    SELECT m.shape_id,
+           y.state_name,
+           y.district_name,
+           sum(y.production) / sum(y.area_ha)   AS rice_yield_t_ha,
+           sum(y.area_ha)                       AS rice_area_ha,
+           sum(y.production)                    AS rice_production_t,
+           count(DISTINCT y.crop_year)          AS years_with_data,
+           count(*)                             AS rows_used
+    FROM mart.yield_series AS y
+    JOIN geo.district_match AS m USING (state_name, district_name)
+    WHERE y.crop = 'Rice'
+      AND y.crop_year BETWEEN {RICE_FIRST_YEAR} AND {RICE_LAST_YEAR}
+      AND m.shape_id IS NOT NULL
+    GROUP BY ALL
+"""
+
+
+def rice_layer():
+    """Every district polygon, with its 2010–2014 rice yield where there is one."""
+    with connect() as conn:
+        rice = conn.execute(RICE_SQL).df()
+    districts = gpd.read_file(ADM2_PATH)[["shapeID", "shapeName", "geometry"]]
+    districts = districts[~districts["shapeName"].isin(NOT_A_DISTRICT)]
+    layer = districts.rename(columns={"shapeID": "shape_id", "shapeName": "polygon_name"})
+    # Keep every polygon: those without rice data stay in the layer as no data.
+    return layer.merge(rice, on="shape_id", how="left")
+
+
+def draw_map(layer) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")  # write a file; no window needed
+    import matplotlib.pyplot as plt
+
+    layer = layer.to_crs(METRES_CRS)
+    states = gpd.read_file(ADM1_PATH).to_crs(METRES_CRS)
+    has_data = layer["rice_yield_t_ha"].notna()
+    # Colour scale from the 2nd to the 98th percentile, so a few extreme districts
+    # don't wash out the rest.
+    low, high = layer.loc[has_data, "rice_yield_t_ha"].quantile([0.02, 0.98])
+
+    fig, ax = plt.subplots(figsize=(9, 10))
+    layer[~has_data].plot(ax=ax, color="#d9d9d9", linewidth=0)
+    layer[has_data].plot(
+        ax=ax, column="rice_yield_t_ha", cmap="YlGn", vmin=low, vmax=high, linewidth=0,
+        legend=True, legend_kwds={"label": "Average rice yield (t/ha)", "shrink": 0.6},
+    )
+    states.boundary.plot(ax=ax, color="#555555", linewidth=0.4)
+    ax.set_title(
+        f"Average rice yield by district, {RICE_FIRST_YEAR}–{RICE_LAST_YEAR}\n"
+        "Area-weighted (total production ÷ total area); grey = no data or excluded",
+        fontsize=11,
+    )
+    ax.set_axis_off()
+    MAP_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(MAP_PATH, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
+def export_rice() -> None:
+    layer = rice_layer()
+    LAYER_PATH.parent.mkdir(parents=True, exist_ok=True)
+    layer.to_file(LAYER_PATH, layer=LAYER_NAME, driver="GPKG")
+    draw_map(layer)
+
+    with_data = layer[layer["rice_yield_t_ha"].notna()]
+    print(f"Rice {RICE_FIRST_YEAR}–{RICE_LAST_YEAR}: {len(with_data)} of {len(layer)} polygons have a yield; "
+          f"median {with_data['rice_yield_t_ha'].median():.2f} t/ha, "
+          f"range {with_data['rice_yield_t_ha'].min():.2f}–{with_data['rice_yield_t_ha'].max():.2f} t/ha")
+    print(f"  districts with fewer than 3 of the 5 years: {(with_data['years_with_data'] < 3).sum()}")
+    print(f"Saved {LAYER_PATH} (layer {LAYER_NAME}) and {MAP_PATH}")
+
 def main() -> int:
     try:
         match_all()
         check_areas()
+        export_rice()
 
     except (GeoError, OSError, duckdb.Error) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
