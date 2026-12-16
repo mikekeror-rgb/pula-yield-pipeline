@@ -34,7 +34,7 @@ pytest -v                  # run the tests (builds a temporary database; never t
 ```bash
 python src/fetch_data.py   # download and verify the raw files into data/raw/
 python src/load_raw.py     # load the CSV unchanged into data/pula.duckdb (table raw.crop_production)
-python src/build_models.py # build the models from sql/*.sql and run the 16 data quality checks
+python src/build_models.py # build the models from sql/*.sql and run the 17 data quality checks
 python src/dq_report.py    # write reports/dq_report.md from the latest check results
 ```
 
@@ -87,7 +87,7 @@ The files are treated as an untrusted partner delivery:
 | `src/load_raw.py` | Part A1: loads the CSV unchanged into `raw.crop_production` |
 | `src/pipeline.py` | **The one command:** runs fetch, load, build and report in order |
 | `src/build_models.py` | Runs the `sql/*.sql` files in name order and the quality checks between them, all in one transaction |
-| `src/quality.py` | Part B: the 16 data quality checks and the runner that records their results |
+| `src/quality.py` | Part B: the 17 data quality checks and the runner that records their results |
 | `src/dq_report.py` | Part B: writes `reports/dq_report.md` from the check results |
 | `sql/00_reset.sql` | Drops the models child-first (pricing table, fact table, lookups) so every build starts clean |
 | `sql/01_clean.sql` | Part A2: builds the clean layer, `clean.crop_production` |
@@ -193,7 +193,7 @@ filled**, so DuckDB rejects a duplicate season, crop or district.
 | Table | Rows | Primary key | Holds |
 |---|---|---|---|
 | `dim_season` | 6 | `season` | the valid seasons, their order, and `is_whole_year` |
-| `dim_crop` | 124 | `crop` | each crop's `production_unit` (tonnes, bales, nuts) and `yield_unit` (t/ha, bales/ha, nuts/ha) |
+| `dim_crop` | 124 | `crop` | each crop's `production_unit` (tonnes, bales, nuts), `yield_unit` (t/ha, bales/ha, nuts/ha) and `is_aggregate` (true for the 3 subtotal rows: Total foodgrain, Pulses total, Oilseeds total) |
 | `dim_district` | 652 | `(state_name, district_name)` | each district, with a unique `district_key` (`'state_name|district_name'`); Part C adds the matching polygon |
 
 **Key decisions:**
@@ -305,12 +305,12 @@ database and stops if it doesn't**, so a test run can never overwrite real data.
 rule, severity, failing rows, districts affected, action, reason and example rows.
 
 ### How the checks work
-- **16 automated checks** (`src/quality.py`). Each is one SQL query that returns the failing rows, plus its category, a plain-English rule, a severity, an action (fix, flag or exclude) and the reason for that action.
+- **17 automated checks** (`src/quality.py`). Each is one SQL query that returns the failing rows, plus its category, a plain-English rule, a severity, an action (fix, flag or exclude) and the reason for that action.
 - **They run inside the build**, in the same transaction as the models (`src/build_models.py`):
 
   ```
   00_reset, 01_clean, 02_dims  ->  5 block checks  ->  stop if any fail
-  03_facts                     ->  11 warn checks  ->  save results
+  03_facts                     ->  12 warn checks  ->  save results
   04_mart                      ->  the pricing table
   ```
 
@@ -329,7 +329,7 @@ rule, severity, failing rows, districts affected, action, reason and example row
 | `failed_number_conversion` | valid values | year, area and production are numbers when not blank |
 | `impossible_number` | valid values | no NaN, infinite or negative area or production |
 
-**Warn checks: 11, with these decisions:**
+**Warn checks: 12, with these decisions:**
 
 | Check | Category | Failing rows | Districts | Action | Why |
 |---|---|---|---|---|---|
@@ -344,6 +344,7 @@ rule, severity, failing rows, districts affected, action, reason and example row
 | `whole_year_overlap` | consistency between rows | 792 | 162 | flag | adding up seasons could count the same land twice |
 | `short_rice_history` | completeness | 128 | 44 | flag | fewer than 5 years of rice: too little history to price |
 | `very_small_area` | plausibility | 26 | 13 | flag | under 1 ha, a small change swings the yield |
+| `aggregate_crop_row` | consistency | 880 | 210 | **exclude** | "Total foodgrain", "Pulses total" and "Oilseeds total" are subtotals of other crops, so they would count the same land and harvest twice (found by the Part C land-area check; see below) |
 
 **Outliers** are judged per crop (50 t/ha is normal for sugarcane but impossible for rice) and on a log scale
 (yields are skewed, so a few huge values would otherwise stretch the limits): a yield is an outlier when it is more
@@ -359,11 +360,17 @@ each remaining row naming the checks that flagged it. The fact table itself stay
 | | Rows |
 |---|---|
 | Fact table `fact_crop_season` | 246,091 |
-| Excluded (a row can fail more than one check) | 9,982 |
-| **Pricing table `mart.yield_series`** | **236,109** |
-| … of which kept but flagged | 9,611 |
+| Excluded (a row can fail more than one check) | 10,849 |
+| **Pricing table `mart.yield_series`** | **235,242** |
+| … of which kept but flagged | 9,477 |
 
-About 4% of rows are removed from pricing and another 4% are kept but marked.
+About 4.4% of rows are removed from pricing and about 3.9% are kept but marked.
+
+**How the subtotal rows were found:** they were not caught by the first 16 checks. Comparing each district's
+total crop area with its real land area (Part C) showed, for example, Nadia (West Bengal) in 1997 with 8,580,100 ha
+of "Oilseeds total" in a district of about 382,000 ha. Three of the 124 "crops" turned out to be subtotals of other
+crops (880 rows across 210 districts; 867 of them had passed every other check and were in the pricing table).
+They are now marked `is_aggregate` in `dim_crop` and excluded by the `aggregate_crop_row` check.
 
 ### The three issues that would most distort the pricing series
 In short (full text at the end of the report):
@@ -414,7 +421,7 @@ Found while exploring the raw CSV, before building Part A:
 | Part A3: lookup tables (`sql/02_dims.sql`) | ✅ done |
 | Part A3/A4: fact table with enforced keys and yield (`sql/03_facts.sql`) | ✅ done |
 | Part A5: tests (`tests/test_part_a.py`, 16 passing) | ✅ done |
-| Part B: data quality (16 checks, report, pricing table, 7 tests) | ✅ done |
+| Part B: data quality (17 checks, report, pricing table, 7 tests) | ✅ done |
 | Part C: geospatial | ⏳ next |
 | Part D: production design | not started |
 

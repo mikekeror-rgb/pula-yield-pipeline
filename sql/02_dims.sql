@@ -32,14 +32,18 @@ INSERT INTO dim_season VALUES
 CREATE OR REPLACE TABLE dim_crop (
     crop             VARCHAR PRIMARY KEY,
     production_unit  VARCHAR NOT NULL,   -- 'tonnes', 'bales', 'nuts'
-    yield_unit       VARCHAR NOT NULL    -- 't/ha', 'bales/ha', 'nuts/ha'
+    yield_unit       VARCHAR NOT NULL,   -- 't/ha', 'bales/ha', 'nuts/ha'
+    is_aggregate     BOOLEAN NOT NULL    -- a subtotal of other crops, not a crop
 );
 
+-- Three "crops" are subtotals of other crops. Adding them to the individual crops
+-- would count the same land and harvest twice.
 INSERT INTO dim_crop
 SELECT
     crop,
     unit,
-    CASE unit WHEN 'tonnes' THEN 't/ha' ELSE unit || '/ha' END
+    CASE unit WHEN 'tonnes' THEN 't/ha' ELSE unit || '/ha' END,
+    crop IN ('Total foodgrain', 'Pulses total', 'Oilseeds total')
 FROM (
     SELECT DISTINCT
         crop,

@@ -364,6 +364,22 @@ WARN_CHECKS = [
             ORDER BY h.rice_years, f.state_name, f.district_name, f.source_row_id
         """,
     ),
+
+    Check(
+        name="aggregate_crop_row",
+        category="consistency",
+        rule="Each row must be a single crop, not a subtotal of other crops",
+        severity="warn",
+        action="exclude",
+        reason="A subtotal of other crops, so it would count the same land and harvest twice.",
+        sql=f"""
+            SELECT {FACT_KEY}, f.area_ha, f.production
+            FROM fact_crop_season AS f
+            JOIN dim_crop AS d ON d.crop = f.crop
+            WHERE d.is_aggregate
+            ORDER BY f.area_ha DESC, f.source_row_id
+        """,
+    ),
 ]
 
 
