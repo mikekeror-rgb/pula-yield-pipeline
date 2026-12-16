@@ -1,0 +1,6 @@
+state_name,district_name,fact_rows,reason,proposed_fix,suggestions
+Assam,KARBI ANGLONG,588,split into several districts in 2016,"map the old district to the union of its successor polygons (Karbi Anglong East, Karbi Anglong West), or use boundaries from before the split",Karbi Anglong West; Karbi Anglong East
+Telangana,MAHBUBNAGAR,666,split into several districts in 2016,"map the old district to the union of its successor polygons (Mahabubnagar, and other new districts), or use boundaries from before the split",Mahabubnagar; Mahabubabad
+Telangana,RANGAREDDI,693,split into several districts in 2016,"map the old district to the union of its successor polygons (Rangareddy, and other new districts), or use boundaries from before the split",Rangareddy; Sangareddy; Warangal (R)
+Telangana,WARANGAL,573,split into several districts in 2016,"map the old district to the union of its successor polygons (Warangal (U), Warangal (R), and other new districts), or use boundaries from before the split",Warangal (U); Warangal (R)
+West Bengal,BARDHAMAN,603,split into several districts in 2017,"map the old district to the union of its successor polygons (Barddhaman, Paschim Barddhaman), or use boundaries from before the split",Barddhaman; Paschim Barddhaman

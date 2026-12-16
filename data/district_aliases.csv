@@ -1,0 +1,81 @@
+state_name,district_name,polygon_name,confirmed,note
+Andaman and Nicobar Islands,SOUTH ANDAMANS,South Andaman,yes,Spelling
+Andhra Pradesh,KADAPA,Kadapa(YSR),yes,Spelling
+Andhra Pradesh,SPSR NELLORE,Sri Potti Sriramulu Nellore,yes,SPSR = Sri Potti Sriramulu
+Andhra Pradesh,VISAKHAPATANAM,Visakhapatnam,yes,Spelling
+Assam,KAMRUP METRO,Kamrup Metropolitan,yes,Spelling
+Assam,MARIGAON,Morigaon,yes,Spelling
+Bihar,PURBI CHAMPARAN,Purba Champaran,yes,Spelling
+Chhattisgarh,BEMETARA,Bemetra,yes,Spelling
+Chhattisgarh,DANTEWADA,Dakshin Bastar Dantewada,yes,Fuller official name
+Chhattisgarh,GARIYABAND,Gariaband,yes,Spelling
+Chhattisgarh,KABIRDHAM,Kabeerdham,yes,Spelling
+Chhattisgarh,KANKER,Uttar Bastar Kanker,yes,Fuller official name
+Chhattisgarh,KOREA,Koriya,yes,"Not Korba, which is a separate polygon"
+Gujarat,DANG,The Dangs,yes,Spelling
+Jammu and Kashmir,BANDIPORA,Bandipore,yes,Spelling
+Jammu and Kashmir,BARAMULLA,Baramula,yes,Spelling
+Jammu and Kashmir,POONCH,Punch,yes,Spelling
+Jammu and Kashmir,RAJAURI,Rajouri,yes,Spelling
+Jammu and Kashmir,SHOPIAN,Shupiyan,yes,Spelling
+Jharkhand,EAST SINGHBUM,Purbi Singhbhum,yes,Purbi = East
+Jharkhand,KODERMA,Kodarma,yes,Spelling
+Jharkhand,SAHEBGANJ,Sahibganj,yes,Spelling
+Jharkhand,WEST SINGHBHUM,Pashchimi Singhbhum,yes,Pashchimi = West
+Karnataka,BENGALURU URBAN,Bangalore,yes,Bangalore Rural is a separate polygon
+Karnataka,CHIKBALLAPUR,Chikkaballapura,yes,Spelling
+Karnataka,DAKSHIN KANNAD,Dakshina Kannada,yes,Spelling
+Karnataka,DAVANGERE,Davanagere,yes,Spelling
+Karnataka,UTTAR KANNAD,Uttara Kannada,yes,Spelling
+Madhya Pradesh,AGAR MALWA,Agar,yes,Spelling
+Madhya Pradesh,KHANDWA,Khandwa (East Nimar),yes,Spelling
+Madhya Pradesh,KHARGONE,Khargone (West Nimar),yes,Spelling
+Madhya Pradesh,NARSINGHPUR,Narsimhapur,yes,Spelling
+Maharashtra,AHMEDNAGAR,Ahmadnagar,yes,Spelling
+Maharashtra,BEED,Bid,yes,Spelling
+Maharashtra,BULDHANA,Buldana,yes,Spelling
+Maharashtra,GONDIA,Gondiya,yes,Spelling
+Maharashtra,RAIGAD,Raigarh,yes,"Raigad in Maharashtra, not Raigarh in Chhattisgarh"
+Odisha,BOUDH,Baudh,yes,Spelling
+Odisha,DEOGARH,Debagarh,yes,Same district in Odisha
+Odisha,NABARANGPUR,Nabarangapur,yes,Spelling
+Odisha,SONEPUR,Subarnapur,yes,Sonepur is the main town of Subarnapur
+Puducherry,PONDICHERRY,Puducherry,yes,Renamed 2006
+Punjab,FIROZEPUR,Firozpur,yes,Spelling
+Punjab,NAWANSHAHR,Shahid Bhagat Singh Nagar,yes,Renamed 2008
+Punjab,S.A.S NAGAR,Sahibzada Ajit Singh Nagar,yes,SAS = Sahibzada Ajit Singh
+Rajasthan,CHITTORGARH,Chittaurgarh,yes,Spelling
+Rajasthan,DHOLPUR,Dhaulpur,yes,Spelling
+Rajasthan,JALORE,Jalor,yes,Spelling
+Rajasthan,JHUNJHUNU,Jhunjhunun,yes,Spelling
+Tamil Nadu,KANCHIPURAM,Kancheepuram,yes,BOUNDARY: Chengalpattu split off in 2019
+Tamil Nadu,TUTICORIN,Thoothukkudi,yes,Tuticorin is the English name
+Tamil Nadu,VILLUPURAM,Viluppuram,yes,BOUNDARY: Kallakurichi split off in 2019
+Telangana,HYDERABAD,Hydrabad,yes,Spelling
+Telangana,MAHBUBNAGAR,Mahabubnagar,,"BOUNDARY: Telangana redrew its districts in 2016. Not applied: split into several districts, so it stays unmatched (see reports/unmatched_districts.csv)"
+Telangana,RANGAREDDI,Rangareddy,,"BOUNDARY: Telangana redrew its districts in 2016. Not applied: split into several districts, so it stays unmatched (see reports/unmatched_districts.csv)"
+Tripura,SEPAHIJALA,Sipahijula,yes,Spelling
+Tripura,UNAKOTI,Unokoti,yes,Spelling
+Uttar Pradesh,AMROHA,Jyotiba Phule Nagar,yes,Renamed; was Jyotiba Phule Nagar
+Uttar Pradesh,HATHRAS,Mahamaya Nagar,yes,Renamed; was Mahamaya Nagar
+Uttar Pradesh,KASGANJ,Kanshiram Nagar,yes,Renamed; was Kanshiram Nagar
+Uttar Pradesh,MAHARAJGANJ,Mahrajganj,yes,Spelling
+Uttar Pradesh,SANT KABEER NAGAR,Sant Kabir Nagar,yes,Spelling
+Uttar Pradesh,SANT RAVIDAS NAGAR,Sant Ravidas Nagar (Bhadohi),yes,Spelling
+Uttar Pradesh,SHAMLI,Samli,yes,Spelling
+Uttar Pradesh,SHRAVASTI,Shrawasti,yes,Spelling
+Uttarakhand,HARIDWAR,Hardwar,yes,Spelling
+Uttarakhand,PAURI GARHWAL,Garhwal,yes,"Not Tehri Garhwal, which is a separate polygon"
+Uttarakhand,UDAM SINGH NAGAR,Udham Singh Nagar,yes,Spelling
+West Bengal,24 PARAGANAS NORTH,North Twenty Four Parganas,yes,24 written as words
+West Bengal,24 PARAGANAS SOUTH,South Twenty Four Parganas,yes,24 written as words
+West Bengal,BARDHAMAN,Barddhaman,,"BOUNDARY: Paschim Bardhaman split off in 2017. Not applied: split into several districts, so it stays unmatched (see reports/unmatched_districts.csv)"
+West Bengal,COOCHBEHAR,Koch Bihar,yes,Spelling
+West Bengal,DARJEELING,Darjiling,yes,BOUNDARY: Kalimpong split off in 2017
+West Bengal,DINAJPUR DAKSHIN,Dakshin Dinajpur,yes,Word order
+West Bengal,DINAJPUR UTTAR,Uttar Dinajpur,yes,Word order
+West Bengal,HOOGHLY,Hugli,yes,Spelling
+West Bengal,HOWRAH,Haora,yes,Spelling
+West Bengal,MEDINIPUR EAST,Purba Medinipur,yes,Purba = East
+West Bengal,MEDINIPUR WEST,Paschim Medinipur,yes,Paschim = West. BOUNDARY: Jhargram split off in 2017
+West Bengal,PURULIA,Puruliya,yes,Spelling
