@@ -4,3 +4,4 @@ DROP TABLE IF EXISTS fact_crop_season;
 DROP TABLE IF EXISTS dim_district;
 DROP TABLE IF EXISTS dim_crop;
 DROP TABLE IF EXISTS dim_season;
+DROP TABLE IF EXISTS mart.yield_series;
