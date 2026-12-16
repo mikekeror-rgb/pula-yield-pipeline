@@ -1,5 +1,7 @@
 # Pula take-home: district crop yield pipeline
 
+[![CI](https://github.com/mikekeror-rgb/pula-yield-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/mikekeror-rgb/pula-yield-pipeline/actions/workflows/ci.yml)
+
 A small pipeline that turns India's district crop statistics into a trustworthy historical
 yield series (production ÷ area) per district, crop and season, for pricing an area-yield
 index insurance product.
