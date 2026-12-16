@@ -4,7 +4,7 @@ A small pipeline that turns India's district crop statistics into a trustworthy 
 yield series (production ÷ area) per district, crop and season, for pricing an area-yield
 index insurance product.
 
-**Status:** work in progress. Part A (ingest and model) and Part B (data quality) are complete; Part C (geospatial) is next.
+**Status:** work in progress. Parts A and B are complete; Part C steps C1–C3 are done and C4 (rice yield layer and map) is next.
 
 ---
 
@@ -25,7 +25,7 @@ pip install -r requirements.txt
 From the project root, **one command runs the whole pipeline**:
 
 ```bash
-python src/pipeline.py     # fetch -> load raw -> build models and run the quality checks -> write the report
+python src/pipeline.py     # fetch -> load raw -> build models and run the quality checks -> write the report -> geospatial
 pytest -v                  # run the tests (builds a temporary database; never touches data/pula.duckdb)
 ```
 
@@ -36,6 +36,7 @@ python src/fetch_data.py   # download and verify the raw files into data/raw/
 python src/load_raw.py     # load the CSV unchanged into data/pula.duckdb (table raw.crop_production)
 python src/build_models.py # build the models from sql/*.sql and run the 17 data quality checks
 python src/dq_report.py    # write reports/dq_report.md from the latest check results
+python src/geo.py          # match districts to polygons, compute land areas, check crop areas
 ```
 
 - `fetch_data.py` skips files that are already present and still pass verification, so it is safe to rerun.
@@ -52,7 +53,7 @@ The raw files are **not committed** (`data/raw/` is in `.gitignore`). `src/fetch
 |---|---|---|---|---|
 | `data/raw/data.csv` | Crop Production in India: 246,091 rows, 1997–2015. Columns: `State_Name`, `District_Name`, `Crop_Year`, `Season`, `Crop`, `Area`, `Production` | `https://raw.githubusercontent.com/ritveek19/EDA_CropProduction/main/crop_production.csv` | 15,316,741 bytes | `5b2637058ca4aff2ef7c0e0f2f391bca712300d082693b585f489871fd91d520` |
 | `data/raw/adm1.geojson` | geoBoundaries India ADM1: state and union territory polygons (simplified) | `https://www.geoboundaries.org/data/snapshots/1c423398df24ddf6e730b116567d2181c9782778d0459c3f3b76ca2f9f12b6bc/gbOpen/IND/ADM1/geoBoundaries-IND-ADM1_simplified.geojson` | 5,101,416 bytes | `c9a7c06e804b1c9693953d2be6375f26f452ba5ae799a9d407641bcd71b3f2f5` |
-| `data/raw/adm2.geojson` | geoBoundaries India ADM2: district polygons (simplified), 736 districts | `https://www.geoboundaries.org/data/snapshots/1c423398df24ddf6e730b116567d2181c9782778d0459c3f3b76ca2f9f12b6bc/gbOpen/IND/ADM2/geoBoundaries-IND-ADM2_simplified.geojson` | 7,690,941 bytes | `1aee76dd861fb9e04102c0a6f05ff221e0aaf141c9a0fc5f0ebed9e9d96c3700` |
+| `data/raw/adm2.geojson` | geoBoundaries India ADM2: district polygons (simplified): 735 polygons (the API lists 736), one of them "DATA NOT AVAILABLE" | `https://www.geoboundaries.org/data/snapshots/1c423398df24ddf6e730b116567d2181c9782778d0459c3f3b76ca2f9f12b6bc/gbOpen/IND/ADM2/geoBoundaries-IND-ADM2_simplified.geojson` | 7,690,941 bytes | `1aee76dd861fb9e04102c0a6f05ff221e0aaf141c9a0fc5f0ebed9e9d96c3700` |
 
 Per the brief, the crop data was originally published by India's Ministry of Agriculture on
 data.gov.in, with area in hectares and production in tonnes (with exceptions; see Assumptions).
@@ -85,10 +86,13 @@ The files are treated as an untrusted partner delivery:
 | `src/fetch_data.py` | Downloads and verifies the raw files |
 | `src/db.py` | The database location (`data/pula.duckdb`, or the `PULA_DB` environment variable if set) and a `connect()` helper, shared by every step |
 | `src/load_raw.py` | Part A1: loads the CSV unchanged into `raw.crop_production` |
-| `src/pipeline.py` | **The one command:** runs fetch, load, build and report in order |
+| `src/pipeline.py` | **The one command:** runs fetch, load, build, report and geospatial steps in order |
 | `src/build_models.py` | Runs the `sql/*.sql` files in name order and the quality checks between them, all in one transaction |
 | `src/quality.py` | Part B: the 17 data quality checks and the runner that records their results |
 | `src/dq_report.py` | Part B: writes `reports/dq_report.md` from the check results |
+| `src/geo.py` | Part C: matches districts to polygons, computes land areas and checks crop areas against them |
+| `data/district_aliases.csv` | Part C: reviewed district name aliases (committed: these are decisions, not raw data) |
+| `reports/unmatched_districts.csv` | Part C: districts without a polygon, with the reason and proposed fix |
 | `sql/00_reset.sql` | Drops the models child-first (pricing table, fact table, lookups) so every build starts clean |
 | `sql/01_clean.sql` | Part A2: builds the clean layer, `clean.crop_production` |
 | `sql/02_dims.sql` | Part A3: lookup tables `dim_season`, `dim_crop`, `dim_district` |
@@ -393,6 +397,91 @@ On this delivery every block check passes, so these tests **plant problems** in 
 
 **Result: 23 passed** in total (16 for Part A, 7 for Part B).
 
+## Part C: geospatial (C1–C3 ✅, C4 next)
+
+All of Part C is in `src/geo.py` (`python src/geo.py`, also run by `src/pipeline.py`).
+
+### What the boundary files contain
+| Finding | Consequence |
+|---|---|
+| 735 district polygons, 36 states, in EPSG:4326 (degrees) | areas must be computed after reprojecting |
+| The district file has **no state column** | each district's state is found by a spatial join (below) |
+| 7 district names occur twice (Aurangabad, Bilaspur, Bijapur, Hamirpur, Balrampur, Pratapgarh, Raigarh) | match on state **and** district, as in Part A |
+| One polygon is called "DATA NOT AVAILABLE" (about 8.6 million ha) | not a district, so it is skipped |
+| No invalid geometries; 41 multi-part districts (islands and enclaves) | usable as they are |
+
+### C1: matching crop districts to polygons
+1. **Each polygon gets a state:** a point guaranteed to be inside each district (`representative_point()`) is joined to the state polygons (`within`). Comparing whole polygons would fail where the two files' borders differ slightly. A fallback (`sjoin_nearest`, in a metric projection) handles any point that misses its simplified state outline; on this delivery all 647 matched polygons were placed by `within`.
+2. **Names are normalised** on both sides: upper case, `&` → `AND`, accents and anything that is not a letter or digit removed. So `Andaman & Nicobar` and `ANDAMAN AND NICOBAR` give the same key.
+3. **Matching runs in stages,** and each district records the method that matched it (`geo.district_match`):
+
+| Method | Meaning | Districts | Fact rows |
+|---|---|---|---|
+| `exact` | same state and district once normalised | 564 | 213,834 (86.9%) |
+| `state_alias` | same district, but its state has another name or the district has moved state | 6 | 626 (0.3%) |
+| `district_alias` | a confirmed row in `data/district_aliases.csv` | 77 | 28,508 (11.6%) |
+| `unmatched` | no polygon (see C2) | 5 | 3,123 (1.3%) |
+
+**Match rate: 647 of 652 districts (99.2%), covering 98.7% of the crop rows.**
+
+**State aliases** (in code): Andaman and Nicobar Islands → `Andaman & Nicobar`; Dadra and Nagar Haveli → `Dadra and Nagar Haveli and Daman and Diu` (merged in 2020); Leh and Kargil → `Ladakh` (a separate territory since 2019); Yanam, part of Puducherry but surrounded by Andhra Pradesh, which is where the spatial join places it.
+
+**District aliases** (`data/district_aliases.csv`, committed because it holds decisions, not raw data): 80 rows, each with a note. 77 are marked `confirmed = yes` and applied: spellings (VISAKHAPATANAM → Visakhapatnam, BEED → Bid), renames (NAWANSHAHR → Shahid Bhagat Singh Nagar, SONEPUR → Subarnapur, TUTICORIN → Thoothukkudi), abbreviations (S.A.S NAGAR → Sahibzada Ajit Singh Nagar) and fuller official names (DANTEWADA → Dakshin Bastar Dantewada). 3 rows (Mahbubnagar, Rangareddi, Bardhaman) are documented but deliberately **not** applied, because those districts were split (C2).
+
+**Similar names are only suggested, never applied automatically.** A wrong match would attach one district's yields to another district's polygon with no sign of the error. The fuzzy suggestions proved the point: the **first** suggestion for EAST SINGHBUM was *Pashchimi* (West) Singhbhum, and the suggestions for NABARANGPUR and SANT RAVIDAS NAGAR included different districts. Every alias was reviewed by hand.
+
+**Safety checks in the code:** an alias must point at a polygon that exists in the right state; an alias for a district not in the crop data stops the run; and if two crop districts ever claim the same polygon, the run stops rather than silently merging them.
+
+### C2: unmatched districts (`reports/unmatched_districts.csv`)
+The 5 unmatched districts were all **split into several new districts after 2015**, so their data covers an old, larger area that no single new polygon represents:
+
+| District | Split | Rows |
+|---|---|---|
+| KARBI ANGLONG (Assam) | 2016, into Karbi Anglong East and West | 588 |
+| MAHBUBNAGAR, RANGAREDDI, WARANGAL (Telangana) | 2016, Telangana redrew its districts | 666, 693, 573 |
+| BARDHAMAN (West Bengal) | 2017, into Purba and Paschim Barddhaman | 603 |
+
+**How each type of failure is resolved:**
+
+| Type of failure | Found | Resolution |
+|---|---|---|
+| Spelling, rename or abbreviation | 77 | reviewed alias table, each row confirmed by a person |
+| State renamed, merged or district moved state | 6 | state aliases in code |
+| **District split after the data period** | 5 | map the old district to the **union** of its successor polygons, or use boundaries from the same period as the data |
+| Not in the boundaries at all | 0 | ask the partner, or use an older boundary set (e.g. the 2011 census districts) |
+
+**Limitation: a name match is not always an area match.** A district can keep its name after losing territory, so even an exact match can attach old, larger-area data to a newer, smaller polygon. Known cases are noted in the alias table (Kanchipuram lost Chengalpattu in 2019, Villupuram lost Kallakurichi in 2019, Darjeeling lost Kalimpong in 2017, Paschim Medinipur lost Jhargram in 2017), and the C3 check finds others (Firozepur lost Fazilka in 2011). The fix is to use boundaries from the same period as the data (1997–2015).
+
+### C3: land area and crop-area plausibility
+**Land area** (`geo.district_area`): each polygon is reprojected to **ESRI:102028 (Asia South Albers Equal Area Conic)**, then `area / 10,000` gives hectares. The files are in degrees, which are not a fixed size, so area must be computed in an **equal-area** projection, where every square metre counts the same; this Albers projection is designed for South Asia.
+
+Total for the 734 district polygons: **318.8 million ha** (India's official area is about 328.7 million ha; the difference is mainly the "DATA NOT AVAILABLE" polygon, which is excluded).
+
+**Checked against published district areas:**
+
+| District | Computed (km²) | Published (km²) | Difference |
+|---|---|---|---|
+| Pune | 15,651 | 15,643 | +0.1% |
+| Nashik | 15,551 | 15,530 | +0.1% |
+| Thiruvananthapuram | 2,223 | 2,192 | +1.4% |
+| Kachchh | 42,638 | 45,674 | −6.6% (salt-marsh coastline drawn differently, and simplified boundaries) |
+
+**Plausibility** (`geo.area_plausibility`): for each matched district and year, the total crop area is compared with the land area.
+- **Subtotal rows are left out** (`dim_crop.is_aggregate`), and **"Whole Year" crops are kept in a separate column**, so the same land is not counted twice.
+- **The cut-off is 2, not 1.** The same field is often cropped in Kharif *and* Rabi (India's cropping intensity is about 1.4), so total crop area can genuinely exceed land area. A ratio above 2 is implausible, and **a single row larger than the whole district** is impossible as reported.
+
+| Measure (9,752 district-years) | Result |
+|---|---|
+| Median crop area ÷ land area | **0.59** (crops cover about 59% of the land, which is realistic) |
+| Ratio above 1 | 1,936 (can be real: two seasons on the same land) |
+| **Ratio above 2** | **106** (implausible) |
+| **One row larger than the whole district** | **132** (impossible as reported) |
+
+**What the highest ratios show:**
+- **Firozepur, Punjab: about 4× in every year.** Fazilka was carved out of Firozpur in 2011, so the 2021 polygon is smaller than the district the data describes, even though the name matched exactly. This is a **boundary-period problem, not bad data**.
+- **Mahe, Puducherry, 2000: 15.8×.** A tiny enclave of about 900 ha reporting 14,242 ha of crops (8,795 ha of rice alone), which is a **data error**.
+- **The check also found a flaw in Part B:** before the subtotal rows were excluded, Nadia (West Bengal) showed 8,580,100 ha of "Oilseeds total" in 1997, in a district of about 382,000 ha. This led to the `aggregate_crop_row` check (see Part B).
+
 ## Initial profiling: issues the pipeline must handle
 
 Found while exploring the raw CSV, before building Part A:
@@ -422,7 +511,9 @@ Found while exploring the raw CSV, before building Part A:
 | Part A3/A4: fact table with enforced keys and yield (`sql/03_facts.sql`) | ✅ done |
 | Part A5: tests (`tests/test_part_a.py`, 16 passing) | ✅ done |
 | Part B: data quality (17 checks, report, pricing table, 7 tests) | ✅ done |
-| Part C: geospatial | ⏳ next |
+| Part C1–C2: district matching, unmatched report (`src/geo.py`) | ✅ done |
+| Part C3: land areas and plausibility check | ✅ done |
+| Part C4: rice yield layer and map | ⏳ next |
 | Part D: production design | not started |
 
 ### Time spent
@@ -436,6 +527,7 @@ Found while exploring the raw CSV, before building Part A:
 | Part A5: tests | about 20 mins |
 | **Part A total (A1–A5)** | **about 1 h 50 mins** |
 | Part B: data quality (checks, pricing table, report, tests) | about 55 mins (17:48–18:42) |
+| Part C1–C3: matching, aliases, land areas, plausibility (plus the subtotal fix in Part B) | about 1 h 50 mins (18:45–20:34) |
 
 Times for A2–A5 are estimated from the commit history and file timestamps (the gap between finishing one
 step and the next), so they include writing the README for each step. The brief suggests about 75 minutes for Part A; the extra
@@ -443,5 +535,6 @@ time went into checking the data: confirming the mirror against the Kaggle origi
 from failed conversions, and testing the crop units against typical yields.
 
 ## What I would do next
-- Part C: match districts to boundary polygons, compute land areas, check crop areas against them, export the rice yield layer and map.
+- Part C4: export the 2010–2014 rice yield layer (GeoPackage) and a map.
+- Use district boundaries from the same period as the data (1997–2015), so that a district's area matches the area its data describes (see the Part C limitation).
 - Pin the GeoJSON SHA-256 values in `fetch_data.py` so a changed boundary file is detected automatically.
